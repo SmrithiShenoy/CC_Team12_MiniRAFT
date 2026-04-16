@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Distributed Drawing Board</title>
+  <style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: linear-gradient(135deg,#001c35,#08438c);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  font-family: 'Segoe UI', sans-serif;
+  color: #eee;
+}
+
+.app {
+  background: #020617;
+  padding: 18px 22px;
+  border-radius: 16px;
+  box-shadow: 0 30px 80px rgb(0, 28, 40);
+  border: 1px solid #a29bfe22;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+h1 {
+  margin-bottom: 10px;
+  font-size: 1.3rem;
+  letter-spacing: 2px;
+  color: #a29bfe;
+}
+
+/* status bar */
+
+#status-bar {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 0.8rem;
+}
+
+#status-bar span {
+  background: #0f172a;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #a29bfe33;
+}
+
+/* animated WS dot */
+
+#ws-status::before {
+  content: "● ";
+  animation: pulse 1.2s infinite;
+}
+
+#ws-status.connected {
+  color: #55efc4;
+}
+
+@keyframes pulse {
+  0% { opacity:.3 }
+  50% { opacity:1 }
+  100% { opacity:.3 }
+}
+
+/* leader badge */
+
+#leader-status::before {
+  content: "👑 ";
+}
+
+#leader-status {
+  color: #a29bfe;
+}
+
+/* toolbar */
+
+#toolbar {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 14px;
+  align-items: center;
+  background: #020617;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid #a29bfe33;
+}
+
+/* colors */
+
+.color-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.color-btn:hover {
+  transform: scale(1.2);
+  box-shadow: 0 0 10px rgba(255,255,255,.4);
+}
+
+.color-btn.active {
+  border-color: white;
+  transform: scale(1.2);
+}
+
+/* brush */
+
+#brush-size {
+  width: 90px;
+  accent-color: #a29bfe;
+}
+
+#size-label {
+  font-size: 12px;
+  opacity: .7;
+  width: 35px;
+}
+
+/* clear */
+
+#clear-btn {
+  background: linear-gradient(180deg,#ff6b6b,#d63031);
+  color: white;
+  border: none;
+  padding: 6px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+#clear-btn:hover {
+  transform: translateY(-1px);
+}
+
+/* canvas with grid */
+
+canvas {
+  border-radius: 10px;
+  cursor: crosshair;
+  background:
+    linear-gradient(#f1f5f9 1px, transparent 1px),
+    linear-gradient(90deg,#f1f5f9 1px, transparent 1px);
+  background-size: 25px 25px;
+  background-color: white;
+  box-shadow:
+    0 20px 60px rgba(0,0,0,0.5),
+    0 0 0 1px #a29bfe22;
+}
+
+/* log */
+
+#log {
+  margin-top: 12px;
+  font-size: 0.75rem;
+  color: #94a3b8;
+  background: #020617;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid #a29bfe22;
+}
+</style>
+
+</head>
+<body>
+  <div class="app">
+  <h1>Distributed Drawing Board</h1>
+
+  <div id="status-bar">
+    <span id="ws-status">● WS: Disconnected</span>
+    <span id="leader-status">Leader: unknown</span>
+    <span id="client-count">Clients: —</span>
+  </div>
+
+  <div id="toolbar">
+    <canvas id="color-preview" width="28" height="28" style="display:none"></canvas>
+    <button class="color-btn active" style="background:#2d3436" data-color="#2d3436"></button>
+    <button class="color-btn" style="background:#d63031" data-color="#d63031"></button>
+    <button class="color-btn" style="background:#0984e3" data-color="#0984e3"></button>
+    <button class="color-btn" style="background:#00b894" data-color="#00b894"></button>
+    <button class="color-btn" style="background:#fdcb6e" data-color="#fdcb6e"></button>
+    <button class="color-btn" style="background:#a29bfe" data-color="#a29bfe"></button>
+    <button class="color-btn" style="background:#ffffff; border: 1px solid #ccc" data-color="#ffffff"></button>
+    <input type="range" id="brush-size" min="1" max="20" value="3"/>
+    <span id="size-label">3px</span>
+    <button id="clear-btn">Clear</button>
+  </div>
+
+  <canvas id="canvas" width="900" height="550"></canvas>
+  <div id="log">Connecting...</div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const wsStatus = document.getElementById("ws-status");
+    const leaderStatus = document.getElementById("leader-status");
+    const clientCount = document.getElementById("client-count");
+    const logEl = document.getElementById("log");
+
+    let drawing = false;
+    let lastX = 0;
+    let lastY = 0;
+    let currentColor = "#2d3436";
+    let brushSize = 3;
+    let ws = null;
+    let reconnectTimer = null;
+
+    // --- Color picker ---
+    document.querySelectorAll(".color-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".color-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentColor = btn.dataset.color;
+      });
+    });
+
+    // --- Brush size ---
+    document.getElementById("brush-size").addEventListener("input", (e) => {
+    brushSize = parseInt(e.target.value);
+    document.getElementById("size-label").textContent = brushSize + "px";
+    });
+  
+
+    // --- Clear button ---
+    document.getElementById("clear-btn").addEventListener("click", () => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "clear" }));
+        }
+    });
+
+    // --- Draw function ---
+    function drawStroke(x1, y1, x2, y2, color, width) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+
+    // --- WebSocket ---
+    function connect() {
+      const wsUrl = `ws://${window.location.hostname}:4000`;
+      logEl.textContent = `Connecting to ${wsUrl}...`;
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        wsStatus.textContent = "● WS: Connected";
+        wsStatus.classList.add("connected");
+        logEl.textContent = "Connected to gateway";
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      };
+
+      ws.onclose = () => {
+        wsStatus.textContent = "● WS: Disconnected";
+        wsStatus.classList.remove("connected");
+        logEl.textContent = "Disconnected — reconnecting in 2s...";
+        reconnectTimer = setTimeout(connect, 2000);
+      };
+
+      ws.onerror = () => {
+        logEl.textContent = "WebSocket error";
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+
+          if (msg.type === "welcome") {
+            logEl.textContent = msg.message;
+          }
+
+          if (msg.type === "stroke") {
+            const s = msg.stroke;
+            drawStroke(s.x1, s.y1, s.x2, s.y2, s.color, s.width);
+          }
+
+          if (msg.type === "clear") {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          }
+
+          if (msg.type === "leader") {
+            leaderStatus.textContent = `Leader: ${msg.leaderId}`;
+          }
+
+          if (msg.type === "clients") {
+            clientCount.textContent = `Clients: ${msg.count}`;
+          }
+        } catch (err) {
+          console.error("message parse error", err);
+        }
+      };
+    }
+
+    // --- Mouse events ---
+    canvas.addEventListener("mousedown", (e) => {
+      drawing = true;
+      const rect = canvas.getBoundingClientRect();
+      lastX = e.clientX - rect.left;
+      lastY = e.clientY - rect.top;
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+      if (!drawing) return;
+      const rect = canvas.getBoundingClientRect();
+      const x2 = e.clientX - rect.left;
+      const y2 = e.clientY - rect.top;
+
+      // Draw locally immediately (no lag)
+      drawStroke(lastX, lastY, x2, y2, currentColor, brushSize);
+
+      // Send to gateway
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "stroke",
+          stroke: {
+            x1: lastX, y1: lastY,
+            x2, y2,
+            color: currentColor,
+            width: brushSize,
+          },
+        }));
+      }
+
+      lastX = x2;
+      lastY = y2;
+    });
+
+    canvas.addEventListener("mouseup", () => { drawing = false; });
+    canvas.addEventListener("mouseleave", () => { drawing = false; });
+
+    // --- Touch support ---
+    canvas.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const touch = e.touches[0];
+      lastX = touch.clientX - rect.left;
+      lastY = touch.clientY - rect.top;
+      drawing = true;
+    });
+
+    canvas.addEventListener("touchmove", (e) => {
+      e.preventDefault();
+      if (!drawing) return;
+      const rect = canvas.getBoundingClientRect();
+      const touch = e.touches[0];
+      const x2 = touch.clientX - rect.left;
+      const y2 = touch.clientY - rect.top;
+
+      drawStroke(lastX, lastY, x2, y2, currentColor, brushSize);
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "stroke",
+          stroke: {
+            x1: lastX, y1: lastY,
+            x2, y2,
+            color: currentColor,
+            width: brushSize,
+          },
+        }));
+      }
+
+      lastX = x2;
+      lastY = y2;
+    });
+
+    canvas.addEventListener("touchend", () => { drawing = false; });
+
+    // --- Start ---
+    connect();
+  </script>
+  </div>
+</body>
+</html>
